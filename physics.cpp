@@ -12,7 +12,8 @@ BallPhysics::BallPhysics() {
 }
 
 void BallPhysics::update(float dt, const Vec3 &forceInput,
-                         const std::vector<Platform> &platforms, bool &isOnGround) {
+                         const std::vector<Platform> &platforms,
+                         bool &isOnGround) {
   // Apply horizontal user input forces
   vel.x += forceInput.x * dt;
   vel.z += forceInput.z * dt;

@@ -11,11 +11,13 @@
 #include <vector>
 #include <windows.h>
 
+#include "Levels/MainMenu.cpp"
+#include "Levels/VictoryScreen.cpp"
 #include "math_3d.h"
 #include "mesh.h"
-#include "renderer.h"
-#include "physics.h"
 #include "particles.h"
+#include "physics.h"
+#include "renderer.h"
 
 // 5. Global State & Win32 Variables
 
@@ -36,6 +38,7 @@ struct Camera {
 
 enum RenderMode { SOLID_RED, SOLID_GREEN, SOLID_BLUE, RAINBOW, WIREFRAME };
 RenderMode currentMode = SOLID_RED;
+GameState currentGameState = STATE_MAIN_MENU;
 
 // Win32 Message Handler
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -104,6 +107,60 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
+struct Level {
+  std::wstring name;
+  Vec3 startPos;
+  std::vector<Platform> platforms;
+  Vec3 goalPos;
+  Vec3 goalSize;
+};
+
+std::vector<Level> allLevels = {
+  // Level 1: Original Course
+  {
+    L"Level 1: The Ascending Steps",
+    Vec3(0.0f, 2.0f, 0.0f),
+    {
+      {Vec3(0.0f, 0.5f, 0.0f), Vec3(3.0f, 0.5f, 3.0f), Vec3(0.3f, 0.3f, 0.3f)}, // Start platform
+      {Vec3(0.0f, 2.0f, -7.0f), Vec3(1.5f, 0.4f, 1.5f), Vec3(0.8f, 0.2f, 0.2f)}, // Jump 1
+      {Vec3(5.0f, 3.5f, -12.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.2f, 0.8f, 0.2f)}, // Jump 2
+      {Vec3(0.0f, 5.0f, -18.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.2f, 0.2f, 0.8f)}, // Jump 3
+      {Vec3(-5.0f, 6.5f, -12.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.8f, 0.8f, 0.2f)}, // Jump 4
+      {Vec3(-5.0f, 8.0f, -4.0f), Vec3(2.0f, 0.5f, 2.0f), Vec3(0.8f, 0.2f, 0.8f)} // Goal platform
+    },
+    Vec3(-5.0f, 8.0f, -4.0f),
+    Vec3(2.0f, 0.5f, 2.0f)
+  },
+  // Level 2: The Spiral Ascent
+  {
+    L"Level 2: The Spiral Ascent",
+    Vec3(0.0f, 2.0f, 12.0f),
+    {
+      {Vec3(0.0f, 0.5f, 12.0f), Vec3(2.5f, 0.5f, 2.5f), Vec3(0.3f, 0.3f, 0.3f)}, // Start platform
+      {Vec3(6.0f, 1.8f, 12.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.9f, 0.1f, 0.4f)}, // Jump 1
+      {Vec3(10.0f, 3.0f, 6.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.9f, 0.5f, 0.1f)}, // Jump 2
+      {Vec3(8.0f, 4.2f, 0.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.8f, 0.8f, 0.1f)},  // Jump 3
+      {Vec3(2.0f, 5.4f, -4.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.2f, 0.8f, 0.2f)}, // Jump 4
+      {Vec3(-4.0f, 6.6f, -4.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.1f, 0.7f, 0.8f)}, // Jump 5
+      {Vec3(-10.0f, 7.8f, 2.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.1f, 0.3f, 0.9f)}, // Jump 6
+      {Vec3(-8.0f, 9.0f, 8.0f), Vec3(1.2f, 0.4f, 1.2f), Vec3(0.6f, 0.1f, 0.8f)},  // Jump 7
+      {Vec3(0.0f, 10.2f, 5.0f), Vec3(2.0f, 0.5f, 2.0f), Vec3(0.9f, 0.1f, 0.9f)}  // Goal platform
+    },
+    Vec3(0.0f, 10.2f, 5.0f),
+    Vec3(2.0f, 0.5f, 2.0f)
+  }
+};
+
+void loadLevel(int index, BallPhysics &ball, std::vector<Platform> &platforms, bool &timerStarted, float &gameTimer, bool &gameWon) {
+  timerStarted = false;
+  gameTimer = 0.0f;
+  gameWon = false;
+
+  platforms = allLevels[index].platforms;
+  ball.pos = allLevels[index].startPos;
+  ball.vel = Vec3(0, 0, 0);
+}
+
 // Entry Point / Main Loop
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow) {
@@ -150,20 +207,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   ParticleSystem particleSys;
   bool isOnGround = false;
 
-  std::vector<Platform> platforms = {
-      {Vec3(0.0f, 0.5f, 0.0f), Vec3(3.0f, 0.5f, 3.0f),
-       Vec3(0.3f, 0.3f, 0.3f)}, // Start platform
-      {Vec3(0.0f, 2.0f, -7.0f), Vec3(1.5f, 0.4f, 1.5f),
-       Vec3(0.8f, 0.2f, 0.2f)}, // Jump 1
-      {Vec3(5.0f, 3.5f, -12.0f), Vec3(1.2f, 0.4f, 1.2f),
-       Vec3(0.2f, 0.8f, 0.2f)}, // Jump 2
-      {Vec3(0.0f, 5.0f, -18.0f), Vec3(1.2f, 0.4f, 1.2f),
-       Vec3(0.2f, 0.2f, 0.8f)}, // Jump 3
-      {Vec3(-5.0f, 6.5f, -12.0f), Vec3(1.2f, 0.4f, 1.2f),
-       Vec3(0.8f, 0.8f, 0.2f)}, // Jump 4
-      {Vec3(-5.0f, 8.0f, -4.0f), Vec3(2.0f, 0.5f, 2.0f),
-       Vec3(0.8f, 0.2f, 0.8f)} // Goal platform
-  };
+  MainMenu mainMenu;
+  VictoryScreen victoryScreen;
+  int currentLevelIndex = 0;
+  float totalPlayTime = 0.0f;
+  float gameTimer = 0.0f;
+  bool timerStarted = false;
+  bool gameWon = false;
+
+  std::vector<Platform> platforms;
+  loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
 
   // Create meshes
   Mesh redBallMesh =
@@ -232,6 +285,49 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     double frameTime = elapsed.count();
     if (frameTime > 0.25)
       frameTime = 0.25; // Clamp long frames
+
+    if (currentGameState == STATE_MAIN_MENU) {
+      if (keys[VK_RETURN]) {
+        currentGameState = STATE_PLAYING;
+        currentLevelIndex = 0;
+        totalPlayTime = 0.0f;
+        loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+        keys[VK_RETURN] = false;
+      }
+
+      HDC hdc = GetDC(hwnd);
+      mainMenu.render(hdc, renderWidth, renderHeight);
+      ReleaseDC(hwnd, hdc);
+
+      auto frameEndTime = std::chrono::high_resolution_clock::now();
+      std::chrono::duration<double> frameDuration = frameEndTime - currTime;
+      double frameExecutionTime = frameDuration.count();
+      double sleepTarget = (1.0 / 60.0) - frameExecutionTime;
+      if (sleepTarget > 0.0) {
+        Sleep((DWORD)(sleepTarget * 1000.0));
+      }
+      continue;
+    }
+
+    if (currentGameState == STATE_VICTORY) {
+      if (keys[VK_RETURN]) {
+        currentGameState = STATE_MAIN_MENU;
+        keys[VK_RETURN] = false;
+      }
+
+      HDC hdc = GetDC(hwnd);
+      victoryScreen.render(hdc, renderWidth, renderHeight, totalPlayTime);
+      ReleaseDC(hwnd, hdc);
+
+      auto frameEndTime = std::chrono::high_resolution_clock::now();
+      std::chrono::duration<double> frameDuration = frameEndTime - currTime;
+      double frameExecutionTime = frameDuration.count();
+      double sleepTarget = (1.0 / 60.0) - frameExecutionTime;
+      if (sleepTarget > 0.0) {
+        Sleep((DWORD)(sleepTarget * 1000.0));
+      }
+      continue;
+    }
 
     accumulator += frameTime;
     fpsTimer += frameTime;
@@ -422,53 +518,61 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     ws << L"Velocity : X=" << ball.vel.x << L" Y=" << ball.vel.y << L" Z="
        << ball.vel.z << std::endl;
 
-    // Win detection: check if ball is standing on the goal platform (the last
-    // one)
-    static bool gameWon = false;
-
-    const float goalPosX = -5.0f;
-    const float goalPosZ = -4.0f;
-    const float goalPosY = 9.5f;
-    if (std::abs(ball.pos.x - goalPosX) < 2.0f &&
-        std::abs(ball.pos.z - goalPosZ) < 2.0f && ball.pos.y >= goalPosY &&
-        ball.pos.y <= (goalPosY + ball.radius + 0.1f)) {
+    // Win detection: check if ball is standing on the goal platform of the current level
+    const Level &currLevel = allLevels[currentLevelIndex];
+    float topY = currLevel.goalPos.y + currLevel.goalSize.y;
+    if (!gameWon &&
+        std::abs(ball.pos.x - currLevel.goalPos.x) < currLevel.goalSize.x &&
+        std::abs(ball.pos.z - currLevel.goalPos.z) < currLevel.goalSize.z &&
+        ball.pos.y >= (topY + ball.radius - 0.05f) &&
+        ball.pos.y <= (topY + ball.radius + 0.15f)) {
       gameWon = true;
     }
 
-    const float StartPlatformX = 0;
-    const float StartPlatformY = 2;
-    const float StartPlatformZ = -1.4142;
-
     // Start timer only when leaving the starting platform horizontally
-    static bool timerStarted = false;
     if (!timerStarted) {
-      if (std::abs(ball.pos.x - StartPlatformX) > 2.0f ||
-          std::abs(ball.pos.z - StartPlatformZ) > 2.0f) {
+      float startPlatX = currLevel.platforms[0].pos.x;
+      float startPlatZ = currLevel.platforms[0].pos.z;
+      float startPlatSizeX = currLevel.platforms[0].size.x;
+      float startPlatSizeZ = currLevel.platforms[0].size.z;
+      if (std::abs(ball.pos.x - startPlatX) > startPlatSizeX ||
+          std::abs(ball.pos.z - startPlatZ) > startPlatSizeZ) {
         timerStarted = true;
       }
     }
 
     // Game timer (elapsed time)
-    static float gameTimer = 0.0f;
     if (timerStarted && !gameWon) {
       gameTimer += (float)frameTime;
     }
 
     // Restart game with R key
     if (keys['R']) {
-      ball.pos = Vec3(StartPlatformX, StartPlatformY, StartPlatformZ);
-      ball.vel = Vec3(0, 0, 0);
-      timerStarted = false;
-      gameTimer = 0;
-      gameWon = false;
+      loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+      keys['R'] = false; // consume key
     }
 
+    ws << L"Level    : " << currLevel.name << std::endl;
     ws << L"Timer    : " << std::fixed << std::setprecision(2) << gameTimer
        << L"s" << std::endl;
 
     if (gameWon) {
-      ws << L"GAME STATUS: ** VICTORY! YOU WON! **" << std::endl;
-      ws << L"Finish Time: " << gameTimer << std::endl;
+      if (currentLevelIndex < (int)allLevels.size() - 1) {
+        ws << L"GAME STATUS: Level Clear! Press ENTER to go to Level " << (currentLevelIndex + 2) << L"!" << std::endl;
+        if (keys[VK_RETURN]) {
+          totalPlayTime += gameTimer;
+          currentLevelIndex++;
+          loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+          keys[VK_RETURN] = false; // consume key
+        }
+      } else {
+        ws << L"GAME STATUS: Course Clear! Press ENTER for Stats!" << std::endl;
+        if (keys[VK_RETURN]) {
+          totalPlayTime += gameTimer;
+          currentGameState = STATE_VICTORY;
+          keys[VK_RETURN] = false; // consume key
+        }
+      }
     } else {
       ws << L"GAME STATUS: Reach the purple platform!" << std::endl;
     }
@@ -476,7 +580,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     ws << L"Renderer : "
        << (wireMode ? L"Wireframe"
                     : (currentMode == RAINBOW ? L"Solid Rainbow"
-                                              : L"Solid Phong Shaded"))
+                                               : L"Solid Phong Shaded"))
        << std::endl;
     ws << L"-------------------------------------" << std::endl;
     ws << L"CONTROLS:" << std::endl;
