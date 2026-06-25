@@ -20,7 +20,7 @@ public:
 
   void emit(Vec3 pos, Vec3 vel, uint32_t color, float maxLife);
   void update(float dt);
-  void render(SoftwareRenderer &renderer, const Mat4 &view, const Mat4 &proj);
+  void render(Renderer &renderer, const Mat4 &view, const Mat4 &proj);
 };
 
 #endif // PARTICLES_H

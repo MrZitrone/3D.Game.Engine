@@ -4,36 +4,46 @@
 #include <vector>
 #include <cstdint>
 #include <windows.h>
+#include "opengl_lite.h"
 #include "math_3d.h"
 #include "mesh.h"
 
-class SoftwareRenderer {
+struct MeshGPU {
+    GLuint VAO, VBO, EBO;
+};
+
+struct Particle;
+
+class Renderer {
 public:
-  int width;
-  int height;
-  std::vector<uint32_t> colorBuffer;
-  std::vector<float> zBuffer;
-  std::vector<uint32_t> bgCached;
+    int width, height;
 
-  SoftwareRenderer(int w, int h);
+    Renderer(int w, int h, HDC hdc);
+    ~Renderer();
 
-  void clear(uint32_t clearColor);
+    void clear(uint32_t clearColor = 0x111118);
+    void renderMesh(const Mesh& mesh, const MeshGPU& meshGPU,
+                    const Mat4& world, const Mat4& view, const Mat4& proj,
+                    Vec3 lightDir, Vec3 camEye,
+                    bool isShadow, float ballHeight, bool wireframe);
+    void renderGrid(float size, float step,
+                    const Mat4& view, const Mat4& proj,
+                    float fogNear, float fogFar, uint32_t color = 0x00ECEF);
+    void renderParticles(const std::vector<Particle>& particles,
+                         const Mat4& view, const Mat4& proj);
 
-  float edge(const Vec3 &a, const Vec3 &b, const Vec3 &c);
+    MeshGPU uploadMesh(const Mesh& mesh);
+    void destroyMesh(MeshGPU& gpuMesh);
 
-  void drawLine3D(Vec3 start, Vec3 end, uint32_t color, const Mat4 &view,
-                  const Mat4 &proj, float fogNear, float fogFar);
+    void swapBuffers(HDC hdc);
 
-  void drawTriangle(const Vec3 &p0, const Vec3 &p1, const Vec3 &p2,
-                    const Vec3 &c0, const Vec3 &c1, const Vec3 &c2,
-                    bool isShadow, float ballHeight);
-
-  void renderMesh(const Mesh &mesh, const Mat4 &world, const Mat4 &view,
-                  const Mat4 &proj, Vec3 lightDir, Vec3 camEye, bool isShadow,
-                  float ballHeight, bool wireframe);
-
-  void renderGrid(float size, float step, const Mat4 &view, const Mat4 &proj,
-                  float fogNear, float fogFar, uint32_t color);
+private:
+    HGLRC hglrc;
+    GLuint meshShader;
+    GLuint lineShader;
+    GLuint particleShader;
+    GLuint gridVAO, gridVBO;
+    int gridVertexCount;
 };
 
 #endif // RENDERER_H
