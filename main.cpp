@@ -201,8 +201,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   ShowWindow(hwnd, nCmdShow);
   UpdateWindow(hwnd);
 
-  // Create software renderer and physics states
-  SoftwareRenderer renderer(renderWidth, renderHeight);
+  // Create OpenGL renderer and physics states
+  HDC hdcInit = GetDC(hwnd);
+  Renderer renderer(renderWidth, renderHeight, hdcInit);
+  ReleaseDC(hwnd, hdcInit);
   BallPhysics ball;
   ParticleSystem particleSys;
   bool isOnGround = false;
@@ -241,6 +243,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
   }
   Mesh shadowMesh = createShadowMesh(ball.radius);
+
+  // Upload meshes to GPU
+  MeshGPU redBallGPU = renderer.uploadMesh(redBallMesh);
+  MeshGPU greenBallGPU = renderer.uploadMesh(greenBallMesh);
+  MeshGPU blueBallGPU = renderer.uploadMesh(blueBallMesh);
+  MeshGPU rainbowBallGPU = renderer.uploadMesh(rainbowBallMesh);
+  MeshGPU cubeGPU = renderer.uploadMesh(cubeMesh);
+  MeshGPU shadowGPU = renderer.uploadMesh(shadowMesh);
 
   // Setup BITMAPINFO for blitting
   BITMAPINFO bmi = {};
@@ -445,22 +455,28 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     // Render shadow directly on the ground plane (y=0.002) below the ball
     Mat4 shadowWorld = Mat4::translation(Vec3(ball.pos.x, 0.002f, ball.pos.z));
-    renderer.renderMesh(shadowMesh, shadowWorld, view, proj, lightDir, camEye,
+    renderer.renderMesh(shadowMesh, shadowGPU, shadowWorld, view, proj, lightDir, camEye,
                         true, ball.pos.y - ball.radius, false);
 
     // Choose ball mesh based on mode
     Mesh *activeBall = &redBallMesh;
+    MeshGPU *activeBallGPU = &redBallGPU;
     bool wireMode = false;
-    if (currentMode == SOLID_RED)
+    if (currentMode == SOLID_RED) {
       activeBall = &redBallMesh;
-    else if (currentMode == SOLID_GREEN)
+      activeBallGPU = &redBallGPU;
+    } else if (currentMode == SOLID_GREEN) {
       activeBall = &greenBallMesh;
-    else if (currentMode == SOLID_BLUE)
+      activeBallGPU = &greenBallGPU;
+    } else if (currentMode == SOLID_BLUE) {
       activeBall = &blueBallMesh;
-    else if (currentMode == RAINBOW)
+      activeBallGPU = &blueBallGPU;
+    } else if (currentMode == RAINBOW) {
       activeBall = &rainbowBallMesh;
-    else if (currentMode == WIREFRAME) {
+      activeBallGPU = &rainbowBallGPU;
+    } else if (currentMode == WIREFRAME) {
       activeBall = &redBallMesh;
+      activeBallGPU = &redBallGPU;
       wireMode = true;
     }
 
@@ -470,16 +486,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
       for (auto &v : cubeMesh.vertices) {
         v.color = plat.color;
       }
+      // Re-upload colors dynamically to the GPU
+      glBindBuffer(GL_ARRAY_BUFFER, cubeGPU.VBO);
+      glBufferData(GL_ARRAY_BUFFER, cubeMesh.vertices.size() * sizeof(Vertex), cubeMesh.vertices.data(), GL_STATIC_DRAW);
+
       Mat4 platWorld = Mat4::translation(plat.pos) * Mat4::scale(plat.size);
-      renderer.renderMesh(cubeMesh, platWorld, view, proj, lightDir, camEye,
+      renderer.renderMesh(cubeMesh, cubeGPU, platWorld, view, proj, lightDir, camEye,
                           false, 0, wireMode);
 
-      // Render a circular shadow directly on the ground plane below the
-      // platform
+      // Render a circular shadow directly on the ground plane below the platform
       Mat4 platShadowWorld =
           Mat4::translation(Vec3(plat.pos.x, 0.002f, plat.pos.z)) *
           Mat4::scale(Vec3(plat.size.x, 1.0f, plat.size.z));
-      renderer.renderMesh(shadowMesh, platShadowWorld, view, proj, lightDir,
+      renderer.renderMesh(shadowMesh, shadowGPU, platShadowWorld, view, proj, lightDir,
                           camEye, true, plat.pos.y, false);
     }
 
@@ -488,14 +507,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     // Render Ball
     Mat4 ballWorld = Mat4::translation(ball.pos);
-    renderer.renderMesh(*activeBall, ballWorld, view, proj, lightDir, camEye,
+    renderer.renderMesh(*activeBall, *activeBallGPU, ballWorld, view, proj, lightDir, camEye,
                         false, 0, wireMode);
 
     // 5. Draw Render Buffers to Screen Device Context (DC)
     HDC hdc = GetDC(hwnd);
-    StretchDIBits(hdc, 0, 0, renderWidth, renderHeight, 0, 0, renderWidth,
-                  renderHeight, renderer.colorBuffer.data(), &bmi,
-                  DIB_RGB_COLORS, SRCCOPY);
+    renderer.swapBuffers(hdc);
 
     // 6. Draw Overlay Text HUD on top using Windows GDI
     SetTextColor(hdc, RGB(0, 230, 255));
@@ -614,6 +631,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
       Sleep((DWORD)(sleepTarget * 1000.0));
     }
   }
+
+  // Destroy GPU meshes
+  renderer.destroyMesh(redBallGPU);
+  renderer.destroyMesh(greenBallGPU);
+  renderer.destroyMesh(blueBallGPU);
+  renderer.destroyMesh(rainbowBallGPU);
+  renderer.destroyMesh(cubeGPU);
+  renderer.destroyMesh(shadowGPU);
 
   return 0;
 }

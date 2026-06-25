@@ -1,353 +1,443 @@
 #include "renderer.h"
+#include "particles.h"
 #include <algorithm>
 #include <cmath>
+#include <iostream>
+#include <cstddef>
 
-SoftwareRenderer::SoftwareRenderer(int w, int h) : width(w), height(h) {
-  colorBuffer.resize(w * h);
-  zBuffer.resize(w * h);
-  bgCached.resize(w * h);
-  for (int y = 0; y < h; ++y) {
-    float t = (float)y / h;
-    int r = (int)((1.0f - t) * 5.0f + t * 15.0f);
-    int g = (int)((1.0f - t) * 5.0f + t * 10.0f);
-    int b = (int)((1.0f - t) * 15.0f + t * 30.0f);
-    uint32_t gradColor = (r << 16) | (g << 8) | b;
-    std::fill_n(bgCached.begin() + y * w, w, gradColor);
-  }
+// Helper to compile a shader and check for compilation errors
+static GLuint compileShader(GLenum type, const char* source) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint success;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+    if (!success) {
+        char infoLog[512];
+        glGetShaderInfoLog(shader, 512, NULL, infoLog);
+        // gg failed
+        std::cerr << "Shader compilation failed:\n" << infoLog << std::endl;
+    }
+    return shader;
 }
 
-void SoftwareRenderer::clear(uint32_t clearColor) {
-  std::copy(bgCached.begin(), bgCached.end(), colorBuffer.begin());
-  std::fill(zBuffer.begin(), zBuffer.end(), 1.0f);
+// Helper to link a shader program and check for linking errors
+static GLuint createShaderProgram(const char* vsSource, const char* fsSource) {
+    GLuint vs = compileShader(GL_VERTEX_SHADER, vsSource);
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER, fsSource);
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glLinkProgram(program);
+    GLint success;
+    glGetProgramiv(program, GL_LINK_STATUS, &success);
+    if (!success) {
+        char infoLog[512];
+        glGetProgramInfoLog(program, 512, NULL, infoLog);
+        std::cerr << "Shader program linking failed:\n" << infoLog << std::endl;
+    }
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    return program;
 }
 
-float SoftwareRenderer::edge(const Vec3 &a, const Vec3 &b, const Vec3 &c) {
-  return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+// Shader sources
+const char* meshVertexShader = R"(
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aColor;
+
+out vec3 FragPos;
+out vec3 Normal;
+out vec3 Color;
+
+uniform mat4 world;
+uniform mat4 view;
+uniform mat4 proj;
+
+void main() {
+    FragPos = vec3(world * vec4(aPos, 1.0));
+    Normal = normalize(vec3(world * vec4(aNormal, 0.0)));
+    Color = aColor;
+    gl_Position = proj * view * vec4(FragPos, 1.0);
 }
+)";
 
-void SoftwareRenderer::drawLine3D(Vec3 start, Vec3 end, uint32_t color, const Mat4 &view,
-                                  const Mat4 &proj, float fogNear, float fogFar) {
-  // Transform to view space for near clipping
-  Vec3 vA = (view * Vec4(start, 1.0f)).toVec3();
-  Vec3 vB = (view * Vec4(end, 1.0f)).toVec3();
+const char* meshFragmentShader = R"(
+#version 330 core
+out vec4 FragColor;
 
-  float nearZ = -0.1f;
-  if (vA.z > nearZ && vB.z > nearZ)
-    return; // Behind camera
+in vec3 FragPos;
+in vec3 Normal;
+in vec3 Color;
 
-  // Clip line against near plane
-  if (vA.z > nearZ || vB.z > nearZ) {
-    float t = (nearZ - vA.z) / (vB.z - vA.z);
-    Vec3 intersect = vA + (vB - vA) * t;
-    if (vA.z > nearZ)
-      vA = intersect;
-    else
-      vB = intersect;
-  }
+uniform vec3 lightDir;
+uniform vec3 camEye;
+uniform bool isShadow;
+uniform float shadowFactor;
 
-  // Project
-  Vec4 clipA = proj * Vec4(vA, 1.0f);
-  Vec4 clipB = proj * Vec4(vB, 1.0f);
-
-  // NDC
-  Vec3 ndcA(clipA.x / clipA.w, clipA.y / clipA.w, clipA.z / clipA.w);
-  Vec3 ndcB(clipB.x / clipB.w, clipB.y / clipB.w, clipB.z / clipB.w);
-
-  // Screen coordinates
-  int x0 = (int)((ndcA.x + 1.0f) * 0.5f * width);
-  int y0 = (int)((1.0f - ndcA.y) * 0.5f * height);
-  int x1 = (int)((ndcB.x + 1.0f) * 0.5f * width);
-  int y1 = (int)((1.0f - ndcB.y) * 0.5f * height);
-
-  // Fog calculations
-  float d0 = vA.length();
-  float d1 = vB.length();
-  float f0 = 1.0f - (d0 - fogNear) / (fogFar - fogNear);
-  float f1 = 1.0f - (d1 - fogNear) / (fogFar - fogNear);
-  f0 = std::max(0.0f, std::min(1.0f, f0));
-  f1 = std::max(0.0f, std::min(1.0f, f1));
-
-  // Line rasterization (Bresenham)
-  int dx = std::abs(x1 - x0);
-  int dy = std::abs(y1 - y0);
-  int sx = (x0 < x1) ? 1 : -1;
-  int sy = (y0 < y1) ? 1 : -1;
-  int err = dx - dy;
-
-  int x = x0;
-  int y = y0;
-  float totalSteps = (float)std::sqrt(dx * dx + dy * dy);
-  float step = 0.0f;
-  float invSteps = (totalSteps > 0.0f) ? 1.0f / totalSteps : 1.0f;
-
-  while (true) {
-    if (x >= 0 && x < width && y >= 0 && y < height) {
-      float t = step * invSteps;
-      float z = ndcA.z + (ndcB.z - ndcA.z) * t;
-      int idx = y * width + x;
-
-      if (z < zBuffer[idx]) {
-        zBuffer[idx] = z;
-
-        // Interpolate fog
-        float f = f0 + (f1 - f0) * t;
-        int r = (int)(((color >> 16) & 0xFF) * f);
-        int g = (int)(((color >> 8) & 0xFF) * f);
-        int b = (int)((color & 0xFF) * f);
-
-        // Blend line color slightly with background gradient
-        uint32_t currentBg = colorBuffer[idx];
-        int bgR = (currentBg >> 16) & 0xFF;
-        int bgG = (currentBg >> 8) & 0xFF;
-        int bgB = currentBg & 0xFF;
-
-        int blendedR = std::min(255, (int)(r * 0.8f + bgR * 0.2f));
-        int blendedG = std::min(255, (int)(g * 0.8f + bgG * 0.2f));
-        int blendedB = std::min(255, (int)(b * 0.8f + bgB * 0.2f));
-
-        colorBuffer[idx] = (blendedR << 16) | (blendedG << 8) | blendedB;
-      }
-    }
-
-    if (x == x1 && y == y1)
-      break;
-    int e2 = 2 * err;
-    if (e2 > -dy) {
-      err -= dy;
-      x += sx;
-    }
-    if (e2 < dx) {
-      err += dx;
-      y += sy;
-    }
-    step += 1.0f;
-  }
-}
-
-void SoftwareRenderer::drawTriangle(const Vec3 &p0, const Vec3 &p1, const Vec3 &p2,
-                                    const Vec3 &c0, const Vec3 &c1, const Vec3 &c2,
-                                    bool isShadow, float ballHeight) {
-  int minX = std::max(0, (int)std::floor(std::min({p0.x, p1.x, p2.x})));
-  int maxX =
-      std::min(width - 1, (int)std::ceil(std::max({p0.x, p1.x, p2.x})));
-  int minY = std::max(0, (int)std::floor(std::min({p0.y, p1.y, p2.y})));
-  int maxY =
-      std::min(height - 1, (int)std::ceil(std::max({p0.y, p1.y, p2.y})));
-
-  float area = edge(p0, p1, p2);
-  if (std::abs(area) < 0.0001f)
-    return;
-  float invArea = 1.0f / area;
-
-  // Steps for edge equations
-  float dy12 = p2.y - p1.y;
-  float dx12 = p2.x - p1.x;
-  float dy20 = p0.y - p2.y;
-  float dx20 = p0.x - p2.x;
-  float dy01 = p1.y - p0.y;
-  float dx01 = p1.x - p0.x;
-
-  float dw0_dx = dy12 * invArea;
-  float dw0_dy = -dx12 * invArea;
-  float dw1_dx = dy20 * invArea;
-  float dw1_dy = -dx20 * invArea;
-  float dw2_dx = dy01 * invArea;
-  float dw2_dy = -dx01 * invArea;
-
-  // Calculate initial values at (minX + 0.5f, minY + 0.5f)
-  float startX = (float)minX + 0.5f;
-  float startY = (float)minY + 0.5f;
-  float w0_row = ((startX - p1.x) * dy12 - (startY - p1.y) * dx12) * invArea;
-  float w1_row = ((startX - p2.x) * dy20 - (startY - p2.y) * dx20) * invArea;
-  float w2_row = ((startX - p0.x) * dy01 - (startY - p0.y) * dx01) * invArea;
-
-  for (int y = minY; y <= maxY; ++y) {
-    float w0 = w0_row;
-    float w1 = w1_row;
-    float w2 = w2_row;
-    int rowIdx = y * width;
-    for (int x = minX; x <= maxX; ++x) {
-      // Support clockwise & counterclockwise rendering robustly
-      bool inside = false;
-      if (w0 >= -0.0001f && w1 >= -0.0001f && w2 >= -0.0001f)
-        inside = true;
-      else if (w0 <= 0.0001f && w1 <= 0.0001f && w2 <= 0.0001f)
-        inside = true;
-
-      if (inside) {
-        float absW0 = std::abs(w0);
-        float absW1 = std::abs(w1);
-        float absW2 = std::abs(w2);
-        float sum = absW0 + absW1 + absW2;
-        if (sum > 0.0f) {
-          absW0 /= sum;
-          absW1 /= sum;
-          absW2 /= sum;
-        }
-
-        float z = absW0 * p0.z + absW1 * p1.z + absW2 * p2.z;
-        int idx = rowIdx + x;
-
-        if (z >= -1.0f && z <= 1.0f && z < zBuffer[idx]) {
-          if (isShadow) {
-            // Darken background for soft alpha-blended shadow
-            uint32_t currentBg = colorBuffer[idx];
-            int bgR = (currentBg >> 16) & 0xFF;
-            int bgG = (currentBg >> 8) & 0xFF;
-            int bgB = currentBg & 0xFF;
-
-            // Shadow strength decreases with height
-            float shadowStrength =
-                0.55f * (1.0f - std::min(1.0f, ballHeight * 0.12f));
-            float factor = 1.0f - shadowStrength;
-
-            int newR = (int)(bgR * factor);
-            int newG = (int)(bgG * factor);
-            int newB = (int)(bgB * factor);
-
-            colorBuffer[idx] = (newR << 16) | (newG << 8) | newB;
-          } else {
-            // Write depth for solid objects
-            zBuffer[idx] = z;
-
-            float r = absW0 * c0.x + absW1 * c1.x + absW2 * c2.x;
-            float g = absW0 * c0.y + absW1 * c1.y + absW2 * c2.y;
-            float b = absW0 * c0.z + absW1 * c1.z + absW2 * c2.z;
-
-            r = std::max(0.0f, std::min(1.0f, r));
-            g = std::max(0.0f, std::min(1.0f, g));
-            b = std::max(0.0f, std::min(1.0f, b));
-
-            uint32_t color = ((int)(r * 255.0f) << 16) |
-                             ((int)(g * 255.0f) << 8) | (int)(b * 255.0f);
-            colorBuffer[idx] = color;
-          }
-        }
-      }
-      w0 += dw0_dx;
-      w1 += dw1_dx;
-      w2 += dw2_dx;
-    }
-    w0_row += dw0_dy;
-    w1_row += dw1_dy;
-    w2_row += dw2_dy;
-  }
-}
-
-void SoftwareRenderer::renderMesh(const Mesh &mesh, const Mat4 &world, const Mat4 &view,
-                                  const Mat4 &proj, Vec3 lightDir, Vec3 camEye, bool isShadow,
-                                  float ballHeight, bool wireframe) {
-  // Cache view-space vertex positions for near plane check
-  std::vector<Vec3> viewPositions(mesh.vertices.size());
-  std::vector<Vec4> clipPositions(mesh.vertices.size());
-  std::vector<Vec3> screenPositions(mesh.vertices.size());
-  std::vector<Vec3> litColors(mesh.vertices.size());
-
-  for (size_t i = 0; i < mesh.vertices.size(); ++i) {
-    const Vertex &v = mesh.vertices[i];
-
-    // World transformation
-    Vec3 worldPos = (world * Vec4(v.pos, 1.0f)).toVec3();
-    Vec3 worldNorm = (world * Vec4(v.normal, 0.0f)).toVec3().normalize();
-
-    // View space transformation
-    viewPositions[i] = (view * Vec4(worldPos, 1.0f)).toVec3();
-
-    // Clip space
-    clipPositions[i] = proj * Vec4(viewPositions[i], 1.0f);
-
-    // Calculate screen coordinates (deferred division)
-    float w = clipPositions[i].w;
-    if (w > 0.001f) {
-      float ndcX = clipPositions[i].x / w;
-      float ndcY = clipPositions[i].y / w;
-      float ndcZ = clipPositions[i].z / w;
-      screenPositions[i] = Vec3((ndcX + 1.0f) * 0.5f * width,
-                                (1.0f - ndcY) * 0.5f * height, ndcZ);
-    }
-
-    // Lighting (Phong reflection model)
-    if (!isShadow) {
-      Vec3 V = (camEye - worldPos).normalize();
-      Vec3 L = lightDir;
-      Vec3 N = worldNorm;
-
-      // Diffuse (Lambert)
-      float diff = std::max(0.0f, N.dot(L));
-
-      // Specular (Phong)
-      Vec3 R = reflect(L * -1.0f, N).normalize();
-      float spec = std::pow(std::max(0.0f, V.dot(R)), 24.0f);
-
-      float ambient = 0.20f;
-      float diffusePart = 0.65f * diff;
-      float specularPart = 0.35f * spec;
-
-      litColors[i] = v.color * (ambient + diffusePart) +
-                     Vec3(1.0f, 1.0f, 1.0f) * specularPart;
+void main() {
+    if (isShadow) {
+        FragColor = vec4(vec3(shadowFactor), 1.0);
     } else {
-      litColors[i] = Vec3(0, 0, 0);
+        vec3 N = normalize(Normal);
+        vec3 L = normalize(lightDir);
+        vec3 V = normalize(camEye - FragPos);
+
+        // Ambient
+        float ambient = 0.20;
+
+        // Diffuse
+        float diff = max(dot(N, L), 0.0);
+        float diffusePart = 0.65 * diff;
+
+        // Specular
+        vec3 R = reflect(-L, N);
+        float spec = pow(max(dot(V, R), 0.0), 24.0);
+        float specularPart = 0.35 * spec;
+
+        vec3 finalColor = Color * (ambient + diffusePart) + vec3(1.0) * specularPart;
+        FragColor = vec4(finalColor, 1.0);
     }
-  }
+}
+)";
 
-  // Draw faces
-  float nearZ = -0.1f;
-  for (const auto &t : mesh.triangles) {
-    int idx0 = t.idx[0];
-    int idx1 = t.idx[1];
-    int idx2 = t.idx[2];
+const char* lineVertexShader = R"(
+#version 330 core
+layout(location = 0) in vec3 aPos;
 
-    // Reject if behind near plane
-    if (viewPositions[idx0].z > nearZ || viewPositions[idx1].z > nearZ ||
-        viewPositions[idx2].z > nearZ) {
-      continue;
+uniform mat4 view;
+uniform mat4 proj;
+
+out vec3 WorldPos;
+
+void main() {
+    WorldPos = aPos;
+    gl_Position = proj * view * vec4(aPos, 1.0);
+}
+)";
+
+const char* lineFragmentShader = R"(
+#version 330 core
+out vec4 FragColor;
+
+in vec3 WorldPos;
+
+uniform vec3 color;
+uniform vec3 camEye;
+uniform float fogNear;
+uniform float fogFar;
+
+void main() {
+    float d = distance(camEye, WorldPos);
+    float f = 1.0 - (d - fogNear) / (fogFar - fogNear);
+    f = clamp(f, 0.0, 1.0);
+    vec3 bgColor = vec3(0.067, 0.067, 0.094); // RGB matching 0x111118
+    vec3 finalColor = mix(bgColor, color, f);
+    FragColor = vec4(finalColor, 1.0);
+}
+)";
+
+const char* particleVertexShader = R"(
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aColor;
+layout(location = 2) in float aSize;
+
+out vec4 Color;
+
+uniform mat4 view;
+uniform mat4 proj;
+
+void main() {
+    gl_Position = proj * view * vec4(aPos, 1.0);
+    Color = aColor;
+    gl_PointSize = aSize;
+}
+)";
+
+const char* particleFragmentShader = R"(
+#version 330 core
+out vec4 FragColor;
+in vec4 Color;
+
+void main() {
+    FragColor = Color;
+}
+)";
+
+Renderer::Renderer(int w, int h, HDC hdc) : width(w), height(h), hglrc(nullptr) {
+    // Setup pixel format descriptor
+    PIXELFORMATDESCRIPTOR pfd = {0};
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 24;
+    pfd.cDepthBits = 24;
+
+    int pixelFormat = ChoosePixelFormat(hdc, &pfd);
+    SetPixelFormat(hdc, pixelFormat, &pfd);
+
+    // Create and activate OpenGL context
+    hglrc = wglCreateContext(hdc);
+    wglMakeCurrent(hdc, hglrc);
+
+    // Load OpenGL extensions
+    if (!init_opengl_extensions()) {
+        std::cerr << "Failed to initialize OpenGL extension loader!" << std::endl;
     }
 
-    // Backface culling in world space
-    if (!isShadow) {
-      Vec3 w0 = (world * Vec4(mesh.vertices[idx0].pos, 1.0f)).toVec3();
-      Vec3 w1 = (world * Vec4(mesh.vertices[idx1].pos, 1.0f)).toVec3();
-      Vec3 w2 = (world * Vec4(mesh.vertices[idx2].pos, 1.0f)).toVec3();
+    // Set states
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glViewport(0, 0, width, height);
 
-      Vec3 faceNorm = (w1 - w0).cross(w2 - w0).normalize();
-      Vec3 viewDir = (w0 - camEye).normalize();
-      if (faceNorm.dot(viewDir) >= 0.0f) {
-        continue; // Points away from camera
-      }
+    // Compile shaders
+    meshShader = createShaderProgram(meshVertexShader, meshFragmentShader);
+    lineShader = createShaderProgram(lineVertexShader, lineFragmentShader);
+    particleShader = createShaderProgram(particleVertexShader, particleFragmentShader);
+
+    // Pre-bake the ground grid lines
+    std::vector<float> gridVertices;
+    float size = 20.0f;
+    float step = 1.0f;
+    for (float z = -size; z <= size; z += step) {
+        gridVertices.push_back(-size); gridVertices.push_back(0.0f); gridVertices.push_back(z);
+        gridVertices.push_back(size);  gridVertices.push_back(0.0f); gridVertices.push_back(z);
+    }
+    for (float x = -size; x <= size; x += step) {
+        gridVertices.push_back(x); gridVertices.push_back(0.0f); gridVertices.push_back(-size);
+        gridVertices.push_back(x); gridVertices.push_back(0.0f); gridVertices.push_back(size);
+    }
+    gridVertexCount = (int)(gridVertices.size() / 3);
+
+    glGenVertexArrays(1, &gridVAO);
+    glGenBuffers(1, &gridVBO);
+
+    glBindVertexArray(gridVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, gridVBO);
+    glBufferData(GL_ARRAY_BUFFER, gridVertices.size() * sizeof(float), gridVertices.data(), GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+    glBindVertexArray(0);
+}
+
+Renderer::~Renderer() {
+    wglMakeCurrent(NULL, NULL);
+    if (hglrc) {
+        wglDeleteContext(hglrc);
     }
 
-    // Screen vertices
-    Vec3 p0 = screenPositions[idx0];
-    Vec3 p1 = screenPositions[idx1];
-    Vec3 p2 = screenPositions[idx2];
+    if (meshShader) glDeleteProgram(meshShader);
+    if (lineShader) glDeleteProgram(lineShader);
+    if (particleShader) glDeleteProgram(particleShader);
+    if (gridVAO) glDeleteVertexArrays(1, &gridVAO);
+    if (gridVBO) glDeleteBuffers(1, &gridVBO);
+}
+
+void Renderer::clear(uint32_t clearColor) {
+    float r = ((clearColor >> 16) & 0xFF) / 255.0f;
+    float g = ((clearColor >> 8) & 0xFF) / 255.0f;
+    float b = (clearColor & 0xFF) / 255.0f;
+    glClearColor(r, g, b, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+void Renderer::renderMesh(const Mesh& mesh, const MeshGPU& meshGPU,
+                          const Mat4& world, const Mat4& view, const Mat4& proj,
+                          Vec3 lightDir, Vec3 camEye,
+                          bool isShadow, float ballHeight, bool wireframe) {
+    glUseProgram(meshShader);
+
+    // Set uniform matrices
+    glUniformMatrix4fv(glGetUniformLocation(meshShader, "world"), 1, GL_TRUE, &world.m[0][0]);
+    glUniformMatrix4fv(glGetUniformLocation(meshShader, "view"), 1, GL_TRUE, &view.m[0][0]);
+    glUniformMatrix4fv(glGetUniformLocation(meshShader, "proj"), 1, GL_TRUE, &proj.m[0][0]);
+
+    // Lighting uniforms
+    glUniform3fv(glGetUniformLocation(meshShader, "lightDir"), 1, &lightDir.x);
+    glUniform3fv(glGetUniformLocation(meshShader, "camEye"), 1, &camEye.x);
+
+    // Shadow uniform
+    glUniform1i(glGetUniformLocation(meshShader, "isShadow"), isShadow ? 1 : 0);
+    if (isShadow) {
+        float shadowStrength = 0.55f * (1.0f - std::min(1.0f, ballHeight * 0.12f));
+        float shadowFactor = 1.0f - shadowStrength;
+        glUniform1f(glGetUniformLocation(meshShader, "shadowFactor"), shadowFactor);
+
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_DST_COLOR, GL_ZERO);
+        glDepthMask(GL_FALSE);
+    } else {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_TRUE);
+    }
 
     if (wireframe) {
-      // Render wireframe outline
-      uint32_t col = RGB(255, 255, 255);
-      drawLine3D(mesh.vertices[idx0].pos, mesh.vertices[idx1].pos, col, view,
-                 proj, 5.0f, 40.0f);
-      drawLine3D(mesh.vertices[idx1].pos, mesh.vertices[idx2].pos, col, view,
-                 proj, 5.0f, 40.0f);
-      drawLine3D(mesh.vertices[idx2].pos, mesh.vertices[idx0].pos, col, view,
-                 proj, 5.0f, 40.0f);
+        glDisable(GL_CULL_FACE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
     } else {
-      // Shaded rasterization
-      drawTriangle(p0, p1, p2, litColors[idx0], litColors[idx1],
-                   litColors[idx2], isShadow, ballHeight);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     }
-  }
+
+    glBindVertexArray(meshGPU.VAO);
+    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.triangles.size() * 3, GL_UNSIGNED_INT, 0);
+    glBindVertexArray(0);
+
+    // Restore state
+    if (isShadow) {
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_TRUE);
+    }
+    if (wireframe) {
+        glEnable(GL_CULL_FACE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    }
 }
 
-void SoftwareRenderer::renderGrid(float size, float step, const Mat4 &view, const Mat4 &proj,
-                                  float fogNear, float fogFar, uint32_t color) {
-  // Draw grid lines parallel to X-axis
-  for (float z = -size; z <= size; z += step) {
-    drawLine3D(Vec3(-size, 0, z), Vec3(size, 0, z), color, view, proj,
-               fogNear, fogFar);
-  }
-  // Draw grid lines parallel to Z-axis
-  for (float x = -size; x <= size; x += step) {
-    drawLine3D(Vec3(x, 0, -size), Vec3(x, 0, size), color, view, proj,
-               fogNear, fogFar);
-  }
+void Renderer::renderGrid(float size, float step,
+                          const Mat4& view, const Mat4& proj,
+                          float fogNear, float fogFar, uint32_t color) {
+    glUseProgram(lineShader);
+
+    glUniformMatrix4fv(glGetUniformLocation(lineShader, "view"), 1, GL_TRUE, &view.m[0][0]);
+    glUniformMatrix4fv(glGetUniformLocation(lineShader, "proj"), 1, GL_TRUE, &proj.m[0][0]);
+
+    float r = ((color >> 16) & 0xFF) / 255.0f;
+    float g = ((color >> 8) & 0xFF) / 255.0f;
+    float b = (color & 0xFF) / 255.0f;
+    float c[3] = {r, g, b};
+    glUniform3fv(glGetUniformLocation(lineShader, "color"), 1, c);
+
+    // Calculate camera eye position from view matrix inversion
+    Vec3 camEye;
+    camEye.x = -(view.m[0][0]*view.m[0][3] + view.m[1][0]*view.m[1][3] + view.m[2][0]*view.m[2][3]);
+    camEye.y = -(view.m[0][1]*view.m[0][3] + view.m[1][1]*view.m[1][3] + view.m[2][1]*view.m[2][3]);
+    camEye.z = -(view.m[0][2]*view.m[0][3] + view.m[1][2]*view.m[1][3] + view.m[2][2]*view.m[2][3]);
+    float eye[3] = {camEye.x, camEye.y, camEye.z};
+    glUniform3fv(glGetUniformLocation(lineShader, "camEye"), 1, eye);
+
+    glUniform1f(glGetUniformLocation(lineShader, "fogNear"), fogNear);
+    glUniform1f(glGetUniformLocation(lineShader, "fogFar"), fogFar);
+
+    glBindVertexArray(gridVAO);
+    glDrawArrays(GL_LINES, 0, gridVertexCount);
+    glBindVertexArray(0);
+}
+
+struct GPUParticle {
+    Vec3 pos;
+    float r, g, b, a;
+    float size;
+};
+
+void Renderer::renderParticles(const std::vector<Particle>& particles,
+                               const Mat4& view, const Mat4& proj) {
+    if (particles.empty()) return;
+
+    std::vector<GPUParticle> gpuParticles;
+    gpuParticles.reserve(particles.size());
+    for (const auto& p : particles) {
+        float lifePct = p.life / p.maxLife;
+        float size = 6.0f * lifePct;
+        if (size < 1.0f) size = 1.0f;
+
+        float r = ((p.color >> 16) & 0xFF) / 255.0f;
+        float g = ((p.color >> 8) & 0xFF) / 255.0f;
+        float b = (p.color & 0xFF) / 255.0f;
+
+        GPUParticle gp;
+        gp.pos = p.pos;
+        gp.r = r;
+        gp.g = g;
+        gp.b = b;
+        gp.a = lifePct;
+        gp.size = size;
+        gpuParticles.push_back(gp);
+    }
+
+    GLuint vao, vbo;
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &vbo);
+
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, gpuParticles.size() * sizeof(GPUParticle), gpuParticles.data(), GL_STREAM_DRAW);
+
+    // pos (layout 0)
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GPUParticle), (void*)0);
+
+    // color (layout 1)
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GPUParticle), (void*)offsetof(GPUParticle, r));
+
+    // size (layout 2)
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(GPUParticle), (void*)offsetof(GPUParticle, size));
+
+    glUseProgram(particleShader);
+
+    glUniformMatrix4fv(glGetUniformLocation(particleShader, "view"), 1, GL_TRUE, &view.m[0][0]);
+    glUniformMatrix4fv(glGetUniformLocation(particleShader, "proj"), 1, GL_TRUE, &proj.m[0][0]);
+
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+
+    glDrawArrays(GL_POINTS, 0, (GLsizei)gpuParticles.size());
+
+    glDepthMask(GL_TRUE);
+    glBindVertexArray(0);
+    glDeleteBuffers(1, &vbo);
+    glDeleteVertexArrays(1, &vao);
+}
+
+MeshGPU Renderer::uploadMesh(const Mesh& mesh) {
+    MeshGPU gpu;
+    glGenVertexArrays(1, &gpu.VAO);
+    glGenBuffers(1, &gpu.VBO);
+    glGenBuffers(1, &gpu.EBO);
+
+    glBindVertexArray(gpu.VAO);
+
+    glBindBuffer(GL_ARRAY_BUFFER, gpu.VBO);
+    glBufferData(GL_ARRAY_BUFFER, mesh.vertices.size() * sizeof(Vertex), mesh.vertices.data(), GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gpu.EBO);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, mesh.triangles.size() * sizeof(Triangle), mesh.triangles.data(), GL_STATIC_DRAW);
+
+    // Vertex attributes
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, pos));
+
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, normal));
+
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, color));
+
+    glBindVertexArray(0);
+    return gpu;
+}
+
+void Renderer::destroyMesh(MeshGPU& gpuMesh) {
+    if (gpuMesh.VAO) glDeleteVertexArrays(1, &gpuMesh.VAO);
+    if (gpuMesh.VBO) glDeleteBuffers(1, &gpuMesh.VBO);
+    if (gpuMesh.EBO) glDeleteBuffers(1, &gpuMesh.EBO);
+    gpuMesh.VAO = 0;
+    gpuMesh.VBO = 0;
+    gpuMesh.EBO = 0;
+}
+
+void Renderer::swapBuffers(HDC hdc) {
+    ::SwapBuffers(hdc);
 }
