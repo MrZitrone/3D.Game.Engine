@@ -27,7 +27,7 @@ echo.
 echo Compiling main.cpp ...
 echo.
 
-g++ -O5 -ffast-math -Ofast -march=native -mtune=native -std=c++17 -static -static-libgcc -static-libstdc++ -o engine.exe main.cpp mesh.cpp renderer.cpp opengl_lite.cpp physics.cpp particles.cpp -lgdi32 -luser32 -lopengl32 -mwindows
+g++ -O5 -ffast-math -Ofast -march=native -mtune=native -std=c++17 -static -static-libgcc -static-libstdc++ -o engine.exe main.cpp mesh.cpp renderer.cpp opengl_lite.cpp physics.cpp particles.cpp -lgdi32 -luser32 -lopengl32 -lwinmm -mwindows
 
 if %ERRORLEVEL% neq 0 (
     echo.
