@@ -13,6 +13,7 @@
     X(PFNGLGENBUFFERSPROC, glGenBuffers) \
     X(PFNGLBINDBUFFERPROC, glBindBuffer) \
     X(PFNGLBUFFERDATAPROC, glBufferData) \
+    X(PFNGLBUFFERSUBDATAPROC, glBufferSubData) \
     X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers) \
     X(PFNGLCREATESHADERPROC, glCreateShader) \
     X(PFNGLSHADERSOURCEPROC, glShaderSource) \
@@ -41,6 +42,9 @@
 #define X(type, name) extern type name;
 GL_FUNCTIONS
 #undef X
+
+typedef BOOL (WINAPI * PFNWGLSWAPINTERVALEXTPROC) (int interval);
+extern PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT;
 
 bool init_opengl_extensions();
 

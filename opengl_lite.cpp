@@ -6,6 +6,8 @@
 GL_FUNCTIONS
 #undef X
 
+PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT = nullptr;
+
 bool init_opengl_extensions() {
     #define X(type, name) \
         name = (type)wglGetProcAddress(#name); \
@@ -15,5 +17,7 @@ bool init_opengl_extensions() {
         }
     GL_FUNCTIONS
     #undef X
+
+    wglSwapIntervalEXT = (PFNWGLSWAPINTERVALEXTPROC)wglGetProcAddress("wglSwapIntervalEXT");
     return true;
 }

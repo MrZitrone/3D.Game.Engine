@@ -24,6 +24,11 @@
 bool keys[256] = {false};
 bool isRunning = true;
 
+// Performance and overlay toggles
+bool limitFps = false;     // CPU sleep limiter (off by default)
+bool vsyncEnabled = true;  // VSync enabled by default
+bool showHUD = true;       // HUD display toggle
+
 // Camera configuration
 struct Camera {
   float theta = M_PI / 4.0f; // Orbital angle horizontal
@@ -65,6 +70,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       currentMode = RAINBOW;
     if (wParam == '5')
       currentMode = WIREFRAME;
+    if (wParam == 'V') {
+      vsyncEnabled = !vsyncEnabled;
+      if (wglSwapIntervalEXT) {
+        wglSwapIntervalEXT(vsyncEnabled ? 1 : 0);
+      }
+    }
+    if (wParam == 'F') {
+      limitFps = !limitFps;
+    }
+    if (wParam == 'H') {
+      showHUD = !showHUD;
+    }
     return 0;
   case WM_KEYUP:
     if (wParam < 256)
@@ -164,6 +181,9 @@ void loadLevel(int index, BallPhysics &ball, std::vector<Platform> &platforms, b
 // Entry Point / Main Loop
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow) {
+  // Set scheduler resolution to 1ms for precise Sleep() calls
+  timeBeginPeriod(1);
+
   const int renderWidth = 1280;
   const int renderHeight = 720;
 
@@ -177,6 +197,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   if (!RegisterClass(&wc)) {
     MessageBox(NULL, L"Window Registration Failed!", L"Error!",
                MB_ICONEXCLAMATION | MB_OK);
+    timeEndPeriod(1);
     return 0;
   }
 
@@ -195,6 +216,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   if (hwnd == NULL) {
     MessageBox(NULL, L"Window Creation Failed!", L"Error!",
                MB_ICONEXCLAMATION | MB_OK);
+    timeEndPeriod(1);
     return 0;
   }
 
@@ -204,6 +226,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   // Create OpenGL renderer and physics states
   HDC hdcInit = GetDC(hwnd);
   Renderer renderer(renderWidth, renderHeight, hdcInit);
+  if (wglSwapIntervalEXT) {
+    wglSwapIntervalEXT(vsyncEnabled ? 1 : 0);
+  }
   ReleaseDC(hwnd, hdcInit);
   BallPhysics ball;
   ParticleSystem particleSys;
@@ -228,7 +253,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   Mesh blueBallMesh =
       createSphere(ball.radius, 16, 24, Vec3(0.15f, 0.45f, 0.95f));
   Mesh rainbowBallMesh;
-  Mesh cubeMesh = createCubeMesh(1.0f, Vec3(0.8f, 0.5f, 0.2f));
+  Mesh cubeMesh = createCubeMesh(1.0f, Vec3(1.0f, 1.0f, 1.0f));
   // Generate rainbow colors per vertex
   {
     rainbowBallMesh = createSphere(ball.radius, 16, 24, Vec3(1, 1, 1));
@@ -482,17 +507,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     // Render platforms
     for (const auto &plat : platforms) {
-      // Update cubeMesh vertex colors to match this platform's color
-      for (auto &v : cubeMesh.vertices) {
-        v.color = plat.color;
-      }
-      // Re-upload colors dynamically to the GPU
-      glBindBuffer(GL_ARRAY_BUFFER, cubeGPU.VBO);
-      glBufferData(GL_ARRAY_BUFFER, cubeMesh.vertices.size() * sizeof(Vertex), cubeMesh.vertices.data(), GL_STATIC_DRAW);
-
       Mat4 platWorld = Mat4::translation(plat.pos) * Mat4::scale(plat.size);
       renderer.renderMesh(cubeMesh, cubeGPU, platWorld, view, proj, lightDir, camEye,
-                          false, 0, wireMode);
+                          false, 0, wireMode, plat.color);
 
       // Render a circular shadow directly on the ground plane below the platform
       Mat4 platShadowWorld =
@@ -510,125 +527,182 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     renderer.renderMesh(*activeBall, *activeBallGPU, ballWorld, view, proj, lightDir, camEye,
                         false, 0, wireMode);
 
-    // 5. Draw Render Buffers to Screen Device Context (DC)
     HDC hdc = GetDC(hwnd);
-    renderer.swapBuffers(hdc);
 
-    // 6. Draw Overlay Text HUD on top using Windows GDI
-    SetTextColor(hdc, RGB(0, 230, 255));
-    SetBkMode(hdc, TRANSPARENT);
+    if (showHUD) {
+      // 5. Draw Overlay Text HUD on top using Windows GDI (onto back buffer)
+      SetTextColor(hdc, RGB(0, 230, 255));
+      SetBkMode(hdc, TRANSPARENT);
 
-    // Fonts
-    HFONT hFont =
-        CreateFont(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, ANSI_CHARSET,
-                   OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
-                   DEFAULT_PITCH | FF_MODERN, L"Consolas");
-    HFONT hOldFont = (HFONT)SelectObject(hdc, hFont);
+      // Fonts
+      HFONT hFont =
+          CreateFont(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, ANSI_CHARSET,
+                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                     DEFAULT_PITCH | FF_MODERN, L"Consolas");
+      HFONT hOldFont = (HFONT)SelectObject(hdc, hFont);
 
-    // Status text
-    std::wstringstream ws;
-    ws << L"3D Engine" << std::endl;
-    ws << L"-------------------------------------" << std::endl;
-    ws << L"FPS      : " << currentFps << std::endl;
-    ws << L"Position : X=" << std::fixed << std::setprecision(2) << ball.pos.x
-       << L" Y=" << ball.pos.y << L" Z=" << ball.pos.z << std::endl;
-    ws << L"Velocity : X=" << ball.vel.x << L" Y=" << ball.vel.y << L" Z="
-       << ball.vel.z << std::endl;
+      // Status text
+      std::wstringstream ws;
+      ws << L"3D Engine" << std::endl;
+      ws << L"-------------------------------------" << std::endl;
+      ws << L"FPS      : " << currentFps << std::endl;
+      ws << L"Position : X=" << std::fixed << std::setprecision(2) << ball.pos.x
+         << L" Y=" << ball.pos.y << L" Z=" << ball.pos.z << std::endl;
+      ws << L"Velocity : X=" << ball.vel.x << L" Y=" << ball.vel.y << L" Z="
+         << ball.vel.z << std::endl;
 
-    // Win detection: check if ball is standing on the goal platform of the current level
-    const Level &currLevel = allLevels[currentLevelIndex];
-    float topY = currLevel.goalPos.y + currLevel.goalSize.y;
-    if (!gameWon &&
-        std::abs(ball.pos.x - currLevel.goalPos.x) < currLevel.goalSize.x &&
-        std::abs(ball.pos.z - currLevel.goalPos.z) < currLevel.goalSize.z &&
-        ball.pos.y >= (topY + ball.radius - 0.05f) &&
-        ball.pos.y <= (topY + ball.radius + 0.15f)) {
-      gameWon = true;
-    }
-
-    // Start timer only when leaving the starting platform horizontally
-    if (!timerStarted) {
-      float startPlatX = currLevel.platforms[0].pos.x;
-      float startPlatZ = currLevel.platforms[0].pos.z;
-      float startPlatSizeX = currLevel.platforms[0].size.x;
-      float startPlatSizeZ = currLevel.platforms[0].size.z;
-      if (std::abs(ball.pos.x - startPlatX) > startPlatSizeX ||
-          std::abs(ball.pos.z - startPlatZ) > startPlatSizeZ) {
-        timerStarted = true;
+      // Win detection: check if ball is standing on the goal platform of the current level
+      const Level &currLevel = allLevels[currentLevelIndex];
+      float topY = currLevel.goalPos.y + currLevel.goalSize.y;
+      if (!gameWon &&
+          std::abs(ball.pos.x - currLevel.goalPos.x) < currLevel.goalSize.x &&
+          std::abs(ball.pos.z - currLevel.goalPos.z) < currLevel.goalSize.z &&
+          ball.pos.y >= (topY + ball.radius - 0.05f) &&
+          ball.pos.y <= (topY + ball.radius + 0.15f)) {
+        gameWon = true;
       }
-    }
 
-    // Game timer (elapsed time)
-    if (timerStarted && !gameWon) {
-      gameTimer += (float)frameTime;
-    }
+      // Start timer only when leaving the starting platform horizontally
+      if (!timerStarted) {
+        float startPlatX = currLevel.platforms[0].pos.x;
+        float startPlatZ = currLevel.platforms[0].pos.z;
+        float startPlatSizeX = currLevel.platforms[0].size.x;
+        float startPlatSizeZ = currLevel.platforms[0].size.z;
+        if (std::abs(ball.pos.x - startPlatX) > startPlatSizeX ||
+            std::abs(ball.pos.z - startPlatZ) > startPlatSizeZ) {
+          timerStarted = true;
+        }
+      }
 
-    // Restart game with R key
-    if (keys['R']) {
-      loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
-      keys['R'] = false; // consume key
-    }
+      // Game timer (elapsed time)
+      if (timerStarted && !gameWon) {
+        gameTimer += (float)frameTime;
+      }
 
-    ws << L"Level    : " << currLevel.name << std::endl;
-    ws << L"Timer    : " << std::fixed << std::setprecision(2) << gameTimer
-       << L"s" << std::endl;
+      // Restart game with R key
+      if (keys['R']) {
+        loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+        keys['R'] = false; // consume key
+      }
 
-    if (gameWon) {
-      if (currentLevelIndex < (int)allLevels.size() - 1) {
-        ws << L"GAME STATUS: Level Clear! Press ENTER to go to Level " << (currentLevelIndex + 2) << L"!" << std::endl;
-        if (keys[VK_RETURN]) {
-          totalPlayTime += gameTimer;
-          currentLevelIndex++;
-          loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
-          keys[VK_RETURN] = false; // consume key
+      ws << L"Level    : " << currLevel.name << std::endl;
+      ws << L"Timer    : " << std::fixed << std::setprecision(2) << gameTimer
+         << L"s" << std::endl;
+
+      if (gameWon) {
+        if (currentLevelIndex < (int)allLevels.size() - 1) {
+          ws << L"GAME STATUS: Level Clear! Press ENTER to go to Level " << (currentLevelIndex + 2) << L"!" << std::endl;
+          if (keys[VK_RETURN]) {
+            totalPlayTime += gameTimer;
+            currentLevelIndex++;
+            loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+            keys[VK_RETURN] = false; // consume key
+          }
+        } else {
+          ws << L"GAME STATUS: Course Clear! Press ENTER for Stats!" << std::endl;
+          if (keys[VK_RETURN]) {
+            totalPlayTime += gameTimer;
+            currentGameState = STATE_VICTORY;
+            keys[VK_RETURN] = false; // consume key
+          }
         }
       } else {
-        ws << L"GAME STATUS: Course Clear! Press ENTER for Stats!" << std::endl;
-        if (keys[VK_RETURN]) {
-          totalPlayTime += gameTimer;
-          currentGameState = STATE_VICTORY;
-          keys[VK_RETURN] = false; // consume key
+        ws << L"GAME STATUS: Reach the purple platform!" << std::endl;
+      }
+
+      ws << L"Renderer : "
+         << (wireMode ? L"Wireframe"
+                      : (currentMode == RAINBOW ? L"Solid Rainbow"
+                                                 : L"Solid Phong Shaded"))
+         << std::endl;
+      ws << L"VSync (V): " << (vsyncEnabled ? L"ON" : L"OFF") << std::endl;
+      ws << L"Limiter(F): " << (limitFps ? L"ON" : L"OFF") << std::endl;
+      ws << L"-------------------------------------" << std::endl;
+      ws << L"CONTROLS:" << std::endl;
+      ws << L"Roll ball      : W,A,S,D or Arrow keys" << std::endl;
+      ws << L"Jump           : SPACEBAR" << std::endl;
+      ws << L"Rotate Camera  : Drag LEFT MOUSE BUTTON" << std::endl;
+      ws << L"Zoom Camera    : Scroll MOUSE WHEEL" << std::endl;
+      ws << L"Change Style   : Press keys 1, 2, 3, 4, 5" << std::endl;
+      ws << L"VSync Toggle   : Press V" << std::endl;
+      ws << L"Limiter Toggle : Press F" << std::endl;
+      ws << L"HUD Toggle     : Press H" << std::endl;
+      ws << L"Exit           : Press ESC" << std::endl;
+      ws << L"Restart        : Press R" << std::endl;
+
+      std::wstring line;
+      int yOffset = 15;
+      while (std::getline(ws, line)) {
+        TextOut(hdc, 20, yOffset, line.c_str(), (int)line.length());
+        yOffset += 18;
+      }
+
+      // Clean up GDI font
+      SelectObject(hdc, hOldFont);
+      DeleteObject(hFont);
+    } else {
+      // Fallback game state logic when HUD is off
+      const Level &currLevel = allLevels[currentLevelIndex];
+      float topY = currLevel.goalPos.y + currLevel.goalSize.y;
+      if (!gameWon &&
+          std::abs(ball.pos.x - currLevel.goalPos.x) < currLevel.goalSize.x &&
+          std::abs(ball.pos.z - currLevel.goalPos.z) < currLevel.goalSize.z &&
+          ball.pos.y >= (topY + ball.radius - 0.05f) &&
+          ball.pos.y <= (topY + ball.radius + 0.15f)) {
+        gameWon = true;
+      }
+
+      if (!timerStarted) {
+        float startPlatX = currLevel.platforms[0].pos.x;
+        float startPlatZ = currLevel.platforms[0].pos.z;
+        float startPlatSizeX = currLevel.platforms[0].size.x;
+        float startPlatSizeZ = currLevel.platforms[0].size.z;
+        if (std::abs(ball.pos.x - startPlatX) > startPlatSizeX ||
+            std::abs(ball.pos.z - startPlatZ) > startPlatSizeZ) {
+          timerStarted = true;
         }
       }
-    } else {
-      ws << L"GAME STATUS: Reach the purple platform!" << std::endl;
+
+      if (timerStarted && !gameWon) {
+        gameTimer += (float)frameTime;
+      }
+
+      if (keys['R']) {
+        loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+        keys['R'] = false;
+      }
+
+      if (gameWon) {
+        if (currentLevelIndex < (int)allLevels.size() - 1) {
+          if (keys[VK_RETURN]) {
+            totalPlayTime += gameTimer;
+            currentLevelIndex++;
+            loadLevel(currentLevelIndex, ball, platforms, timerStarted, gameTimer, gameWon);
+            keys[VK_RETURN] = false;
+          }
+        } else {
+          if (keys[VK_RETURN]) {
+            totalPlayTime += gameTimer;
+            currentGameState = STATE_VICTORY;
+            keys[VK_RETURN] = false;
+          }
+        }
+      }
     }
 
-    ws << L"Renderer : "
-       << (wireMode ? L"Wireframe"
-                    : (currentMode == RAINBOW ? L"Solid Rainbow"
-                                               : L"Solid Phong Shaded"))
-       << std::endl;
-    ws << L"-------------------------------------" << std::endl;
-    ws << L"CONTROLS:" << std::endl;
-    ws << L"Roll ball      : W,A,S,D or Arrow keys" << std::endl;
-    ws << L"Jump           : SPACEBAR" << std::endl;
-    ws << L"Rotate Camera  : Drag LEFT MOUSE BUTTON" << std::endl;
-    ws << L"Zoom Camera    : Scroll MOUSE WHEEL" << std::endl;
-    ws << L"Change Style   : Press keys 1, 2, 3, 4, 5" << std::endl;
-    ws << L"Exit           : Press ESC" << std::endl;
-    ws << L"Restart        : Press R" << std::endl;
-
-    std::wstring line;
-    int yOffset = 15;
-    while (std::getline(ws, line)) {
-      TextOut(hdc, 20, yOffset, line.c_str(), (int)line.length());
-      yOffset += 18;
-    }
-
-    // Clean up GDI font
-    SelectObject(hdc, hOldFont);
-    DeleteObject(hFont);
+    // 6. Present combined render buffers
+    renderer.swapBuffers(hdc);
     ReleaseDC(hwnd, hdc);
 
-    // Frame rate limiter: aim for ~60 FPS and prevent CPU from cooking (idle
-    // sleep)
-    auto frameEndTime = std::chrono::high_resolution_clock::now();
-    std::chrono::duration<double> frameDuration = frameEndTime - currTime;
-    double frameExecutionTime = frameDuration.count();
-    double sleepTarget = (1.0 / 60.0) - frameExecutionTime;
-    if (sleepTarget > 0.0) {
-      Sleep((DWORD)(sleepTarget * 1000.0));
+    // Frame rate limiter
+    if (limitFps) {
+      auto frameEndTime = std::chrono::high_resolution_clock::now();
+      std::chrono::duration<double> frameDuration = frameEndTime - currTime;
+      double frameExecutionTime = frameDuration.count();
+      double sleepTarget = (1.0 / 60.0) - frameExecutionTime;
+      if (sleepTarget > 0.0) {
+        Sleep((DWORD)(sleepTarget * 1000.0));
+      }
     }
   }
 
@@ -639,6 +713,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
   renderer.destroyMesh(rainbowBallGPU);
   renderer.destroyMesh(cubeGPU);
   renderer.destroyMesh(shadowGPU);
+
+  // Restore scheduler resolution
+  timeEndPeriod(1);
 
   return 0;
 }

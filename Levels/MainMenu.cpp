@@ -47,6 +47,11 @@ public:
     TextOut(hdc, (width / 2) - 165, (height / 2) + 60, exitPrompt.c_str(),
             (int)exitPrompt.length());
 
+    SetTextColor(hdc, RGB(255, 0, 0));
+    std::wstring crashPrompt = L"Open Black Hole simulation... (B)";
+    TextOut(hdc, (width / 2) - 165, (height / 2) + 100, crashPrompt.c_str(),
+            (int)crashPrompt.length());
+
     // Cleanup GDI objects
     SelectObject(hdc, hOldFont);
     DeleteObject(hTitleFont);

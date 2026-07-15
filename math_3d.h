@@ -1,12 +1,13 @@
 #ifndef MATH_3D_H
 #define MATH_3D_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <algorithm>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846f
+
 #endif
 
 // 1. Math Library
@@ -188,6 +189,8 @@ struct Mat4 {
   }
 };
 
-inline Vec3 reflect(const Vec3 &I, const Vec3 &N) { return I - N * (2.0f * I.dot(N)); }
+inline Vec3 reflect(const Vec3 &I, const Vec3 &N) {
+  return I - N * (2.0f * I.dot(N));
+}
 
 #endif // MATH_3D_H
